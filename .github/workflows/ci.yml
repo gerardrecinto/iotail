@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - name: Simulator finds an injected stall
+        run: |
+          ./build/iotail sim --qd 32 --batch 8 --ops 60000 --gc-period-us 10000 --gc-stall-us 1500 --rca | grep -q '"periodic":true'
+          ./build/iotail sim --qd 32 --batch 8 --ops 60000 --rca | grep -q '"periodic":false'
+      - name: Real I/O, then analyze its trace
+        run: |
+          ./build/iotail bench --file bench.dat --size-mb 16 --qd 4 --ops 5000 --rw mix --trace t.csv | grep -q '"mode":"bench"'
+          ./build/iotail rca t.csv | grep -q '"mode":"rca"'
+      - name: Bad input fails with a message
+        run: |
+          if ./build/iotail sim --qd 0 2>err.txt; then exit 1; fi
+          grep -q "qd must be at least 1" err.txt
+
+  sanitizers:
+    name: ASan and UBSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DSANITIZE=ON
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure

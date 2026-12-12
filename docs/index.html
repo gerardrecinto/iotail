@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iotail: where the storage tail latency comes from</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2711%27 fill=%27none%27 stroke=%27%2322d3ee%27 stroke-width=%273%27/%3E%3C/svg%3E">
+<meta name="description" content="C++17 storage datapath tool: a real I/O benchmark, a queue and doorbell simulator, and a root cause analyzer that finds periodic stalls in tail latency.">
+<style>
+:root{--bg:#070b14;--panel:#0e1524;--line:#1f2b45;--fg:#e8eefc;--mute:#9fb0cc;--a:#22d3ee;--b:#a78bfa;--c:#34d399;--w:#fbbf24}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--a)}code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.wrap{max-width:1040px;margin:0 auto;padding:0 18px}
+.bg{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden}
+.bg i{position:absolute;border-radius:50%;filter:blur(100px);opacity:.25}
+.bg i:nth-child(1){width:44vmax;height:44vmax;left:-12vmax;top:-14vmax;background:#06b6d4;animation:d1 28s ease-in-out infinite alternate}
+.bg i:nth-child(2){width:40vmax;height:40vmax;right:-14vmax;top:10vmax;background:#7c3aed;animation:d2 34s ease-in-out infinite alternate}
+.bg i:nth-child(3){width:34vmax;height:34vmax;left:25vw;bottom:-18vmax;background:#10b981;animation:d3 40s ease-in-out infinite alternate}
+@keyframes d1{to{transform:translate(9vmax,7vmax)}}@keyframes d2{to{transform:translate(-8vmax,9vmax)}}@keyframes d3{to{transform:translate(-9vmax,-6vmax)}}
+nav{position:sticky;top:0;z-index:5;backdrop-filter:blur(12px);background:rgba(7,11,20,.7);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;justify-content:space-between;align-items:center;height:54px}
+nav b{letter-spacing:.02em}nav a{color:var(--mute);text-decoration:none;margin-left:18px;font-size:14px}nav a:hover{color:var(--fg)}
+.hero{padding:76px 0 30px;text-align:center}
+.pill{display:inline-block;font-size:13px;color:var(--a);border:1px solid var(--line);padding:4px 12px;border-radius:99px;margin-bottom:18px}
+h1{font-size:clamp(34px,6vw,60px);line-height:1.06;margin:0 0 16px;letter-spacing:-.02em;background:linear-gradient(100deg,#22d3ee,#a78bfa 50%,#34d399);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sheen 8s linear infinite alternate}
+@keyframes sheen{to{background-position:100% 0}}
+.lede{max-width:680px;margin:0 auto 26px;color:var(--mute);font-size:18px}
+.btns{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.btn{padding:10px 18px;border-radius:10px;border:1px solid var(--line);color:var(--fg);text-decoration:none;font-weight:600;background:var(--panel);transition:transform .2s,border-color .2s}
+.btn:hover{transform:translateY(-2px);border-color:var(--a)}.btn.p{background:linear-gradient(90deg,#0891b2,#7c3aed);border-color:transparent}
+.stats{display:flex;gap:30px;justify-content:center;flex-wrap:wrap;margin-top:34px;color:var(--mute);font-size:14px}.stats b{display:block;font-size:26px;color:var(--fg)}
+section{padding:46px 0}h2{font-size:28px;margin:0 0 6px}.sub{color:var(--mute);margin:0 0 20px;max-width:720px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}@media(max-width:820px){.row{grid-template-columns:1fr}}
+.ctl{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:14px;color:var(--mute)}
+select,input[type=range]{accent-color:#22d3ee}select{background:#0b1220;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+canvas{width:100%;height:auto;display:block;border-radius:12px;background:#0a101d}
+.lbl{font-size:13px;color:var(--mute);margin-top:8px;min-height:20px}
+svg text{fill:var(--mute);font-size:11px}.leg{display:flex;gap:16px;font-size:13px;color:var(--mute);margin-top:8px;flex-wrap:wrap}.leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+.grid{display:grid;gap:3px;font-size:11px;color:var(--mute);overflow-x:auto}
+.cell{height:22px;border-radius:4px;opacity:0;transform:scale(.6);transition:opacity .4s,transform .4s}.cell.on{opacity:1;transform:none}
+pre{background:#0a101d;border:1px solid var(--line);border-radius:12px;padding:14px;overflow:auto;font-size:13px;margin:0}
+.reveal{opacity:0;transform:translateY(22px);transition:opacity .7s,transform .7s}.reveal.in{opacity:1;transform:none}
+.note{color:var(--mute);font-size:13px;margin-top:12px}
+footer{padding:36px 0 60px;color:var(--mute);font-size:14px;text-align:center}
+@media(prefers-reduced-motion:reduce){.bg i,h1{animation:none}.reveal{opacity:1;transform:none;transition:none}.cell{opacity:1;transform:none;transition:none}}
+.pillrow{display:flex;gap:10px;flex-wrap:wrap}
+.tog{display:flex;gap:6px;align-items:center}
+.live{display:flex;gap:26px;flex-wrap:wrap;margin-top:10px;font-size:14px;color:var(--mute)}.live b{color:var(--fg);font-size:20px;display:block}
+.bar{height:14px;border-radius:7px;background:#16213a;overflow:hidden;margin:6px 0 12px}.bar>i{display:block;height:100%;width:0;transition:width 1.1s cubic-bezier(.2,.8,.2,1)}
+.verdict{font-size:18px;margin:6px 0 14px}.verdict b{color:var(--w)}
+.col2{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:18px}@media(max-width:820px){.col2{grid-template-columns:1fr}}
+</style></head><body>
+<div class="bg"><i></i><i></i><i></i></div>
+<nav><div class="wrap"><b>iotail</b><div><a href="#watch">Watch</a><a href="#qd">Queue depth</a><a href="#tail">The tail</a><a href="#run">Run it</a><a href="https://github.com/gerardrecinto/iotail">GitHub</a></div></div></nav>
+
+<header class="hero"><div class="wrap">
+  <span class="pill">C++17 · real pread/pwrite benchmark · queue simulator · tail root cause analysis</span>
+  <h1>Where does the tail latency come from?</h1>
+  <p class="lede">Measure a real disk, model the queue and the doorbell in front of it, then let the analyzer say whether the p99.9 is queueing, the host path, or a periodic stall.</p>
+  <div class="btns"><a class="btn p" href="#watch">Watch the datapath</a><a class="btn" href="#run">Run it locally</a></div>
+  <div class="stats"><div><b id="s-cfg">216</b>simulated configurations</div><div><b>3</b>commands: bench, sim, rca</div><div><b>0</b>dependencies</div></div>
+</div></header>
+
+<section id="watch" class="reveal"><div class="wrap">
+  <h2>Watch a request go through</h2>
+  <p class="sub">Amber dots are I/Os the application wants to issue. Violet ones are in a doorbell batch. Cyan ones wait in the device queue, green ones are in one of 16 channels. A garbage collection stall freezes every channel.</p>
+  <div class="card">
+    <div class="ctl"><label>Queue depth <input id="qd" type="range" min="1" max="64" value="24"> <b id="qdv" class="mono">24</b></label>
+    <label>I/Os per doorbell <select id="bt"><option>1</option><option>8</option><option>32</option></select></label>
+    <label class="tog"><input id="gc" type="checkbox" checked> GC stall</label></div>
+    <canvas id="cv" width="900" height="360" role="img" aria-label="Animated storage datapath"></canvas>
+    <div class="live mono"><div><b id="l-iops">0</b>IOPS (last 20 ms)</div><div><b id="l-lat">0</b>mean latency (us)</div><div><b id="l-max">0</b>slowest in window (us)</div></div>
+    <div class="note">An illustration with the same rules as the C++ simulator (8 us per doorbell, 90 us per 4 KB I/O, 10 ms stall period). Exact numbers are in the charts below.</div>
+  </div>
+</div></section>
+
+<section id="qd" class="reveal"><div class="wrap">
+  <h2>Queue depth: the knee</h2>
+  <p class="sub">More outstanding I/Os raise throughput until something saturates. Past that point you only add latency. Batching I/Os per doorbell moves the saturation point from the host to the device.</p>
+  <div class="card">
+    <div class="ctl"><label>Block size <select id="bs"><option value="4096">4 KB</option><option value="16384">16 KB</option><option value="65536">64 KB</option><option value="262144">256 KB</option></select></label>
+    <label>I/Os per doorbell <select id="cb"><option value="1">1</option><option value="8">8</option><option value="32">32</option></select></label>
+    <label class="tog"><input id="cg" type="checkbox"> GC stall</label><span id="knee" class="mono"></span></div>
+    <div class="row"><div><svg id="c-iops" viewBox="0 0 440 300" width="100%" role="img" aria-label="IOPS against queue depth"></svg></div>
+    <div><svg id="c-p99" viewBox="0 0 440 300" width="100%" role="img" aria-label="p99 latency against queue depth"></svg></div></div>
+    <div class="leg"><span><i style="background:var(--a)"></i>IOPS</span><span><i style="background:var(--w)"></i>p99 latency</span><span><i style="background:var(--c)"></i>knee: first queue depth within 5% of the best</span></div>
+  </div>
+</div></section>
+
+<section id="tail" class="reveal"><div class="wrap">
+  <h2>The tail, and what the analyzer says</h2>
+  <p class="sub">Same device, same load (queue depth 32, 8 per doorbell, 60,000 I/Os). The only change is a 1.5 ms stall every 10 ms. Half the stall time is spent waiting to start and half stretching I/Os already running.</p>
+  <div class="col2">
+    <div class="card"><svg id="hist" viewBox="0 0 560 300" width="100%" role="img" aria-label="Latency histograms with and without stalls"></svg>
+      <div class="leg"><span><i style="background:var(--a)"></i>no stall</span><span><i style="background:var(--w)"></i>with stall</span><span>counts on a log scale</span></div></div>
+    <div class="card"><div class="verdict" id="verdict"></div>
+      <div class="mono" style="font-size:13px;color:var(--mute)">where the extra latency of the worst 1% sits</div>
+      <div id="stages"></div><div class="mono note" id="pcts"></div></div>
+  </div>
+  <p class="note">The analyzer groups I/Os slower than twice the median into events, takes the gaps between events, and calls it periodic when those gaps vary by less than 25%. It works on a real <code>bench</code> trace too, but a real trace has no stage columns.</p>
+</div></section>
+
+<section id="run" class="reveal"><div class="wrap">
+  <h2>Run it locally</h2>
+  <pre class="mono">git clone https://github.com/gerardrecinto/iotail && cd iotail
+cmake -S . -B build && cmake --build build && ctest --test-dir build
+./build/iotail sim --qd 32 --batch 8 --ops 60000 --gc-period-us 10000 --gc-stall-us 1500 --rca
+./build/iotail bench --file bench.dat --qd 4 --ops 20000 --rw mix --trace t.csv --rca
+./build/iotail rca t.csv</pre>
+  <p class="note">bench does real pread and pwrite with one thread per queue slot. Add --direct to bypass the page cache (O_DIRECT on Linux, F_NOCACHE on macOS). Without it you are measuring memory.</p>
+</div></section>
+<footer><div class="wrap">MIT licensed · <a href="https://github.com/gerardrecinto/iotail">source</a></div></footer>
+
+<script>
+(function(){
+var reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+var $=function(i){return document.getElementById(i)};
+var io='IntersectionObserver' in window?new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.12}):null;
+[].forEach.call(document.querySelectorAll('.reveal'),function(el){io?io.observe(el):el.classList.add('in')});
+
+/* ---- datapath illustration: same rules as the C++ simulator, virtual time ---- */
+var cv=$('cv'),cx=cv.getContext('2d'),CH=16,SUB=8,PER=.3,BASE=90,P=10000,S=1500;
+var W={},T=0,state;
+function reset(){var qd=+$('qd').value;$('qdv').textContent=qd;
+ state={t:0,wait:[],host:[],hostFree:0,hostBatch:null,dq:[],ch:[],done:[],stall:false};
+ for(var i=0;i<qd;i++)state.wait.push({t0:0});
+ for(i=0;i<CH;i++)state.ch.push(null)}
+function step(dt){var s=state,B=+$('bt').value,gc=$('gc').checked,i;
+ var inStall=gc&&s.t>=P&&(s.t%P)<S;s.stall=inStall;
+ if(s.hostBatch&&s.t>=s.hostFree){s.hostBatch.forEach(function(o){s.dq.push(o)});s.hostBatch=null}
+ if(!s.hostBatch&&s.wait.length){var k=Math.min(B,s.wait.length);s.hostBatch=s.wait.splice(0,k);s.hostFree=s.t+SUB+PER*k}
+ if(!inStall){for(i=0;i<CH;i++){var c=s.ch[i];
+   if(c){c.rem-=dt;if(c.rem<=0){s.done.push({t:s.t,lat:s.t-c.o.t0});s.wait.push({t0:s.t});s.ch[i]=null}}
+   if(!s.ch[i]&&s.dq.length){s.ch[i]={o:s.dq.shift(),rem:0,tot:0};var sv=BASE*(1+.2*(Math.random()*2-1));s.ch[i].rem=sv;s.ch[i].tot=sv}}}
+ s.t+=dt}
+function draw(){var s=state,w=cv.width,h=cv.height,i;cx.clearRect(0,0,w,h);
+ cx.font='12px ui-monospace,monospace';cx.fillStyle='#9fb0cc';cx.textAlign='left';
+ cx.fillText('app',24,22);cx.fillText('doorbell batch',150,22);cx.fillText('device queue',330,22);cx.fillText('16 channels',640,22);
+ function dots(arr,x0,y0,cols,col){for(var j=0;j<arr.length&&j<cols*14;j++){cx.fillStyle=col;cx.beginPath();cx.arc(x0+(j%cols)*13,y0+Math.floor(j/cols)*13,4.5,0,7);cx.fill()}}
+ dots(s.wait,30,50,4,'#fbbf24');dots(s.hostBatch||[],155,50,4,'#a78bfa');dots(s.dq,335,50,18,'#22d3ee');
+ if(s.dq.length>18*14){cx.fillStyle='#9fb0cc';cx.fillText('+'+(s.dq.length-18*14)+' more',335,h-20)}
+ for(i=0;i<CH;i++){var y=44+i*19;cx.fillStyle=s.stall?'#3b0d16':'#0e1524';cx.strokeStyle=s.stall?'#f43f5e':'#1f2b45';cx.lineWidth=1;cx.fillRect(640,y,230,15);cx.strokeRect(640,y,230,15);
+  var c=s.ch[i];if(c){var f=Math.max(0,1-Math.max(0,c.rem)/(c.tot));cx.fillStyle=s.stall?'#f43f5e':'#34d399';cx.fillRect(641,y+1,Math.min(1,f)*228,13)}}
+ if(s.stall){cx.fillStyle='#f43f5e';cx.font='bold 14px ui-monospace,monospace';cx.fillText('GC STALL: all channels paused',640,h-14)}
+ var cut=s.t-20000,n=0,sum=0,mx=0;for(i=s.done.length-1;i>=0;i--){var d=s.done[i];if(d.t<cut){s.done.splice(0,i+1);break}n++;sum+=d.lat;if(d.lat>mx)mx=d.lat}
+ var win=Math.min(20000,s.t)||1;$('l-iops').textContent=Math.round(n/win*1e6).toLocaleString();$('l-lat').textContent=n?Math.round(sum/n):0;$('l-max').textContent=Math.round(mx)}
+var last=0;function frame(now){var dt=Math.min(40,now-last);last=now;
+ if(!reduce){var v=dt*2.2,k=Math.ceil(v/4);for(var i=0;i<k;i++)step(v/k)}else if(state.t<60000){for(var j=0;j<3000;j++)step(5)}
+ draw();requestAnimationFrame(frame)}
+$('qd').oninput=$('bt').onchange=$('gc').onchange=reset;reset();requestAnimationFrame(function(n){last=n;frame(n)});
+
+/* ---- charts from the C++ sweep ---- */
+fetch('data.json').then(function(r){return r.json()}).then(function(D){
+ var R=D.runs;$('s-cfg').textContent=R.length;
+ var QDS=[1,2,4,8,16,32,64,128,256];
+ function pick(){var bs=+$('bs').value,b=+$('cb').value,g=$('cg').checked?1:0;
+  return QDS.map(function(q){return R.filter(function(r){return r.qd===q&&r.block===bs&&r.batch===b&&r.gc===g})[0]})}
+ function px(i){return 52+i/(QDS.length-1)*372}
+ function fmt(v){return v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'k':Math.round(v)}
+ function axes(lbl){var o='';QDS.forEach(function(q,i){o+='<text x="'+px(i)+'" y="290" text-anchor="middle">'+q+'</text>'});return o+'<text x="238" y="274" text-anchor="middle">queue depth</text><text x="52" y="12">'+lbl+'</text>'}
+ function line(vals,y0,y1,col,knee,log,k){var lo=log?Math.log10(Math.min.apply(0,vals))-.1:0,hi=log?Math.log10(Math.max.apply(0,vals))+.1:Math.max.apply(0,vals)*1.1,o='',d='',i;
+  function py(v){var t=((log?Math.log10(v):v)-lo)/(hi-lo);return y1-t*(y1-y0)}
+  for(i=0;i<=4;i++){var gv=log?Math.pow(10,lo+(hi-lo)*i/4):hi*i/4,gy=py(Math.max(gv,1e-9));if(!log)gy=y1-(i/4)*(y1-y0);o+='<line x1="52" x2="424" y1="'+gy+'" y2="'+gy+'" stroke="#1f2b45"/><text x="46" y="'+(gy+4)+'" text-anchor="end">'+(log?(gv>=1000?(gv/1000).toFixed(1)+' ms':Math.round(gv)+' us'):fmt(gv))+'</text>'}
+  vals.forEach(function(v,i){d+=(i?'L':'M')+px(i).toFixed(1)+' '+py(v).toFixed(1)});
+  o+='<line x1="'+px(k)+'" x2="'+px(k)+'" y1="'+y0+'" y2="'+y1+'" stroke="#34d399" stroke-dasharray="4 4"/>';
+  o+='<path class="ln" d="'+d+'" fill="none" stroke="'+col+'" stroke-width="2.6" stroke-linecap="round" pathLength="1"/>';
+  vals.forEach(function(v,i){o+='<circle cx="'+px(i)+'" cy="'+py(v)+'" r="3.2" fill="'+col+'"/>'});return o}
+ function chart(){var rs=pick(),iops=rs.map(function(r){return r.iops}),p99=rs.map(function(r){return r.p99}),mx=Math.max.apply(0,iops),k=0;
+  for(var i=0;i<iops.length;i++)if(iops[i]>=.95*mx){k=i;break}
+  $('c-iops').innerHTML=axes('IOPS')+line(iops,24,258,'#22d3ee',0,false,k);
+  $('c-p99').innerHTML=axes('p99 latency')+line(p99,24,258,'#fbbf24',0,true,k);
+  if(!reduce)[].forEach.call(document.querySelectorAll('.ln'),function(p){p.style.strokeDasharray=1;p.style.strokeDashoffset=1;p.getBoundingClientRect();p.style.transition='stroke-dashoffset 1.3s ease';p.style.strokeDashoffset=0});
+  var last=rs[rs.length-1];
+  $('knee').textContent='knee at queue depth '+QDS[k]+' ('+fmt(iops[k])+' IOPS, p99 '+Math.round(p99[k])+' us). At 256: '+fmt(last.iops)+' IOPS, p99 '+Math.round(last.p99)+' us.'}
+ $('bs').onchange=$('cb').onchange=$('cg').onchange=chart;chart();
+
+ /* tail section */
+ var off=D.tail.off,on=D.tail.on;
+ function hist(){var n=Math.max(off.hist.length,on.hist.length),lo=99,hi=0,i;
+  [off.hist,on.hist].forEach(function(h){h.forEach(function(c,i){if(c>0){lo=Math.min(lo,i);hi=Math.max(hi,i)}})});lo=Math.max(0,lo-1);hi=Math.min(n-1,hi+1);
+  var m=Math.log10(Math.max.apply(0,off.hist.concat(on.hist))+1),bw=480/(hi-lo+1),o='';
+  function bars(h,col,dx,cls){var out='';for(var i=lo;i<=hi;i++){var v=h[i];if(!v)continue;var ht=Math.log10(v+1)/m*230;out+='<rect class="'+cls+'" x="'+(50+(i-lo)*bw+dx)+'" y="'+(250-ht)+'" width="'+(bw/2-1)+'" height="'+ht+'" rx="2" fill="'+col+'" style="transform-origin:0 250px"/>'}return out}
+  o+='<line x1="50" x2="540" y1="250" y2="250" stroke="#38486b"/>';
+  for(i=lo;i<=hi;i+=2){var us=Math.pow(2,i/2);o+='<text x="'+(50+(i-lo)*bw+bw/2)+'" y="268" text-anchor="middle">'+(us>=1000?(us/1000).toFixed(us>=10000?0:1)+'ms':Math.round(us)+'us')+'</text>'}
+  o+=bars(off.hist,'#22d3ee',0,'hb')+bars(on.hist,'#fbbf24',bw/2,'hb');
+  $('hist').innerHTML=o;
+  if(!reduce)[].forEach.call(document.querySelectorAll('.hb'),function(r,j){r.style.transform='scaleY(0)';r.style.transition='transform .7s cubic-bezier(.2,.8,.2,1) '+(j*18)+'ms';r.getBoundingClientRect();r.style.transform='scaleY(1)'})}
+ hist();
+ var q=on.rca;$('verdict').innerHTML='Analyzer: <b>'+q.verdict+'</b>';
+ var st=[['host path',q.host_pct,'#a78bfa'],['device queue',q.devq_pct,'#22d3ee'],['device service',q.service_pct,'#34d399']],h='';
+ st.forEach(function(s){h+='<div class="mono" style="font-size:13px">'+s[0]+' '+s[1].toFixed(0)+'%</div><div class="bar"><i style="background:'+s[2]+'" data-w="'+s[1]+'"></i></div>'});
+ $('stages').innerHTML=h;
+ setTimeout(function(){[].forEach.call(document.querySelectorAll('#stages i'),function(e){e.style.width=e.getAttribute('data-w')+'%'})},reduce?0:300);
+ $('pcts').textContent='no stall: p50 '+Math.round(off.p50)+' us, p99.9 '+Math.round(off.p999)+' us. with stall: p50 '+Math.round(on.p50)+' us, p99.9 '+Math.round(on.p999)+' us.';
+}).catch(function(){$('knee').textContent='Charts load from data.json on the published site.'});
+})();
+</script></body></html>
